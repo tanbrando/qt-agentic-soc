@@ -1,0 +1,24 @@
+id: asp-firewall-port-scan
+title: Phát hiện rà quét cổng mạng qua Firewall (UFW/iptables)
+level: medium
+enabled: true
+description: Cảnh báo khi một địa chỉ IP nguồn bị tường lửa chặn kết nối tới nhiều cổng đích khác nhau trong thời gian ngắn.
+author: ASP SIEM Team
+tags:
+  - attack.t1046
+  - linux.firewall
+cooldown: 10m
+selection:
+  event.dataset: linux.firewall
+  event.action: firewall_block
+filter:
+  source.ip|cidr:
+    - 127.0.0.0/8
+detection:
+  type: value_count
+  group_by:
+    - source.ip
+  timespan: 2m
+  condition:
+    field: destination.port
+    gte: 15

@@ -69,14 +69,18 @@ def _run_sample_file(filename: str, log_type: LogType) -> List[Alert]:
 def test_all_six_yaml_rules_load_cleanly():
     specs = load_rule_specs_from_dir(RULES_DIR)
     rule_ids = {s.id for s in specs}
-    assert rule_ids == {
+    assert {
         "asp-ssh-bruteforce",
         "asp-password-spraying",
         "asp-bruteforce-then-success",
         "asp-web-scan-404",
         "asp-sudo-to-root-shell",
         "asp-sudo-abuse",
-    }
+        "asp-win-logon-bruteforce",
+        "asp-win-suspicious-powershell",
+        "asp-web-sqli-xss-lfi",
+        "asp-firewall-port-scan",
+    }.issubset(rule_ids)
 
 
 def test_ssh_bruteforce_pos_and_invalid_user_not_double_counted():

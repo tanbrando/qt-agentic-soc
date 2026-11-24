@@ -15,13 +15,15 @@ import random
 import re
 import secrets
 import socket
+import subprocess
 import sys
 import threading
 import time
+import zlib
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, List, Optional, Tuple
+from typing import Any, BinaryIO, Callable, Dict, List, Optional, Tuple
 from uuid import uuid4
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -559,6 +561,188 @@ class FileTailer:
         return records
 
 
+_WIN_EVENT_BLOCK_RE = re.compile(r"<Event\b[^>]*>.*?</Event>", re.DOTALL)
+_WIN_RECORD_ID_RE = re.compile(r"<EventRecordID>(\d+)</EventRecordID>")
+
+
+def _detect_local_ips() -> List[str]:
+    """Best-effort detection of non-loopback local IPv4 addresses for AgentMetadata."""
+    ips: List[str] = []
+    try:
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ip = info[4][0]
+            if ip and not ip.startswith("127.") and ip not in ips:
+                ips.append(ip)
+    except OSError:
+        pass
+    return ips[:4]
+
+
+def _extract_win_xml_events(xml_text: str) -> List[Tuple[int, str]]:
+    """Extracts (EventRecordID, compact_single_line_xml) pairs from wevtutil XML output."""
+    results: List[Tuple[int, str]] = []
+    for match in _WIN_EVENT_BLOCK_RE.finditer(xml_text):
+        block = match.group(0)
+        rid_match = _WIN_RECORD_ID_RE.search(block)
+        if not rid_match:
+            continue
+        record_id = int(rid_match.group(1))
+        compact = re.sub(r">\s+<", "><", block).replace("\r", " ").replace("\n", " ").strip()
+        results.append((record_id, compact))
+    results.sort(key=lambda item: item[0])
+    return results
+
+
+class WinEventChannelPoller:
+    """
+    Windows Event Log channel collector using built-in `wevtutil` XML queries.
+    Tracks EventRecordID bookmarks in AgentStateStore so collection is idempotent,
+    spool-compatible, and requires zero external Win32 Python packages.
+    """
+
+    def __init__(
+        self,
+        channel: str,
+        log_type: LogType,
+        state_store: AgentStateStore,
+        start_position: str = "end",
+        max_line_bytes: int = 16384,
+        max_events_per_poll: int = 100,
+        runner: Callable[..., Any] = subprocess.run,
+        platform_name: Optional[str] = None,
+    ) -> None:
+        self.channel = channel
+        self.path_key = f"winevt://{channel}"
+        self.log_type = log_type
+        self.state_store = state_store
+        self.start_position = start_position
+        self.max_line_bytes = max_line_bytes
+        self.max_events_per_poll = max(1, max_events_per_poll)
+        self._runner = runner
+        self._platform_name = platform_name if platform_name is not None else os.name
+        self._inode = zlib.crc32(channel.encode("utf-8")) & 0xFFFFFFFF
+        self._stream_id = "winevt-v1"
+        self._last_record_id: int = 0
+        self._warned_error: bool = False
+
+        self._initialize()
+
+    def _run_wevtutil(self, args: List[str]) -> Optional[str]:
+        if self._platform_name != "nt":
+            return None
+        try:
+            proc = self._runner(
+                ["wevtutil", *args],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=10,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            if not self._warned_error:
+                logger.warning("Windows Event Log channel '%s' unavailable: %s", self.channel, exc)
+                self._warned_error = True
+            return None
+
+        if proc.returncode != 0:
+            err_msg = (proc.stderr or proc.stdout or "").strip()
+            if not self._warned_error:
+                logger.warning(
+                    "Cannot read Windows Event channel '%s' (rc=%s): %s. "
+                    "(Tip: reading 'Security' requires Administrator privileges.)",
+                    self.channel,
+                    proc.returncode,
+                    err_msg[:240],
+                )
+                self._warned_error = True
+            return None
+        self._warned_error = False
+        return proc.stdout or ""
+
+    def _initialize(self) -> None:
+        saved = self.state_store.sources.get(self.path_key)
+        if saved is not None:
+            self._last_record_id = int(saved.offset)
+            return
+
+        initial_record_id = 0
+        if self.start_position == "end" and self._platform_name == "nt":
+            out = self._run_wevtutil(["qe", self.channel, "/c:1", "/rd:true", "/f:xml"])
+            if out:
+                events = _extract_win_xml_events(out)
+                if events:
+                    initial_record_id = events[-1][0]
+
+        self._last_record_id = initial_record_id
+        initial_state = SourceState(
+            device=0,
+            inode=self._inode,
+            stream_id=self._stream_id,
+            offset=initial_record_id,
+        )
+        self.state_store.sources[self.path_key] = initial_state
+        self.state_store.save()
+
+    def poll(self) -> List[CollectedRecord]:
+        if self._platform_name != "nt":
+            return []
+
+        xpath = f"*[System[EventRecordID>{self._last_record_id}]]"
+        out = self._run_wevtutil(
+            [
+                "qe",
+                self.channel,
+                f"/q:{xpath}",
+                f"/c:{self.max_events_per_poll}",
+                "/rd:false",
+                "/f:xml",
+            ]
+        )
+        if not out:
+            return []
+
+        extracted = _extract_win_xml_events(out)
+        records: List[CollectedRecord] = []
+        for record_id, compact_xml in extracted:
+            if record_id <= self._last_record_id:
+                continue
+
+            raw_bytes = compact_xml.encode("utf-8")
+            truncated = False
+            if len(raw_bytes) > self.max_line_bytes:
+                raw_bytes = raw_bytes[: self.max_line_bytes]
+                truncated = True
+            message = raw_bytes.decode("utf-8", errors="replace")
+
+            ev = RawLogEvent(
+                log_type=self.log_type,
+                file=RawEventFileMeta(
+                    path=self.path_key,
+                    device=0,
+                    inode=self._inode,
+                    stream_id=self._stream_id,
+                    offset=record_id,
+                ),
+                collected_at=datetime.now(timezone.utc),
+                message=message,
+                message_truncated=truncated,
+            )
+            cp_state = SourceState(
+                device=0,
+                inode=self._inode,
+                stream_id=self._stream_id,
+                offset=record_id,
+            )
+            records.append(CollectedRecord(event=ev, commit_point=CommitPoint(self.path_key, cp_state)))
+            self._last_record_id = record_id
+
+        return records
+
+    def close(self) -> None:
+        return None
+
+
 class LogCollector:
     """
     Thin Linux collector agent holding FileTailers and an in-memory pending queue.
@@ -607,19 +791,31 @@ class LogCollector:
         _ensure_secure_dir(self.state_file.parent)
         self.state_store = AgentStateStore(self.state_file)
         self.spool = SpoolManager(self.spool_dir, max_bytes=spool_max_bytes)
-        self.tailers: List[FileTailer] = []
+        self.tailers: List[Any] = []
         source_items = cfg.get("sources") or cfg.get("monitored_files") or []
         for item in source_items:
-            lt = LogType(item.get("log_type", "auth"))
-            self.tailers.append(
-                FileTailer(
-                    file_path=str(item["path"]),
-                    log_type=lt,
-                    state_store=self.state_store,
-                    start_position=self.start_position,
-                    max_line_bytes=self.max_line_bytes,
+            if "channel" in item and item.get("channel"):
+                lt = LogType(item.get("log_type", "winevent"))
+                self.tailers.append(
+                    WinEventChannelPoller(
+                        channel=str(item["channel"]),
+                        log_type=lt,
+                        state_store=self.state_store,
+                        start_position=self.start_position,
+                        max_line_bytes=self.max_line_bytes,
+                    )
                 )
-            )
+            else:
+                lt = LogType(item.get("log_type", "auth"))
+                self.tailers.append(
+                    FileTailer(
+                        file_path=str(item["path"]),
+                        log_type=lt,
+                        state_store=self.state_store,
+                        start_position=self.start_position,
+                        max_line_bytes=self.max_line_bytes,
+                    )
+                )
 
         self.pending_records: List[CollectedRecord] = []
         self._last_flush_at: float = time.monotonic()
@@ -658,7 +854,7 @@ class LogCollector:
                 id=self.agent_id,
                 hostname=self.hostname,
                 version=AGENT_VERSION,
-                ip=[],
+                ip=_detect_local_ips(),
                 timezone=self.timezone,
             ),
             events=[r.event for r in records],

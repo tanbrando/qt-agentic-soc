@@ -7,6 +7,7 @@ and prints raw credentials exactly once.
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -96,6 +97,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_ro.add_argument("--id", required=True, dest="entity_id")
 
     args = parser.parse_args(argv)
+    if not args.db_url and not os.environ.get("ASP_DB_URL"):
+        env_path = _ROOT / ".env"
+        if env_path.exists():
+            for line in env_path.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    if k.strip() == "ASP_DB_URL":
+                        os.environ["ASP_DB_URL"] = v.strip().strip('"').strip("'")
+                        break
     repo = PostgresAuthRepository(get_db_url(args.db_url))
     scopes = args.scopes.split(",") if hasattr(args, "scopes") else None
 

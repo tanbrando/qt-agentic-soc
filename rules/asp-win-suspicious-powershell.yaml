@@ -1,0 +1,23 @@
+id: asp-win-suspicious-powershell
+title: Phát hiện thực thi PowerShell mã hóa hoặc tải mã độc
+level: critical
+enabled: true
+description: Cảnh báo khi PowerShell ScriptBlock (4104) hoặc tiến trình Windows (4688/Sysmon 1) chứa tham số mã hóa Base64 hoặc tải thực thi từ xa.
+author: ASP SIEM Team
+tags:
+  - attack.t1059.001
+  - windows.powershell
+selection:
+  winlog.event_id|in:
+    - 4104
+    - 4688
+    - 1
+  process.args|icontains:
+    - -enc
+    - EncodedCommand
+    - DownloadString
+    - Invoke-Expression
+    - Invoke-WebRequest
+    - "IEX "
+detection:
+  type: match

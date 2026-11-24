@@ -10,6 +10,7 @@ import threading
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
+from server.src.common.kql import compile_kql_to_predicate
 from server.src.common.schemas import (
     AgentVerdict,
     Alert,
@@ -204,12 +205,15 @@ class InMemoryLogRepository(ILogRepository):
         parse_status: Optional[ParseStatus] = None,
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
+        q: Optional[str] = None,
+        agent_id: Optional[str] = None,
         limit: int = 100,
         offset: int = 0,
     ) -> List[ECSEvent]:
         norm_ip = str(ipaddress.ip_address(source_ip)) if source_ip else None
         since_utc = (since.replace(tzinfo=timezone.utc) if since.tzinfo is None else since.astimezone(timezone.utc)) if since else None
         until_utc = (until.replace(tzinfo=timezone.utc) if until.tzinfo is None else until.astimezone(timezone.utc)) if until else None
+        kql_pred = compile_kql_to_predicate(q) if (q and q.strip()) else None
 
         filtered: List[ECSEvent] = []
         for ev in self._events:
@@ -225,15 +229,120 @@ class InMemoryLogRepository(ILogRepository):
                 continue
             if parse_status is not None and ev.asp.parse_status != parse_status:
                 continue
+            if agent_id is not None and ev.agent.id != agent_id:
+                continue
             ev_ts = ev.timestamp.replace(tzinfo=timezone.utc) if ev.timestamp.tzinfo is None else ev.timestamp.astimezone(timezone.utc)
             if since_utc is not None and ev_ts < since_utc:
                 continue
             if until_utc is not None and ev_ts > until_utc:
                 continue
+            if kql_pred is not None and not kql_pred(ev):
+                continue
             filtered.append(ev)
 
         ordered = sorted(filtered, key=lambda e: (e.timestamp, e.event.id), reverse=True)
         return [ev.model_copy(deep=True) for ev in ordered[offset : offset + limit]]
+
+    def get_event_stats(
+        self,
+        since: Optional[datetime] = None,
+        bucket_minutes: int = 60,
+    ) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        cutoff_24h = now - timedelta(hours=24)
+        since_utc = (
+            (since.replace(tzinfo=timezone.utc) if since.tzinfo is None else since.astimezone(timezone.utc))
+            if since
+            else None
+        )
+        bucket_sec = max(60, bucket_minutes * 60)
+
+        parse_counts: Dict[str, int] = {}
+        ds_counts: Dict[str, int] = {}
+        ip_counts: Dict[str, int] = {}
+        action_counts: Dict[str, int] = {}
+        timeline_counts: Dict[int, Dict[str, int]] = {}
+        total_events = 0
+        events_last_24h = 0
+
+        for ev in self._events:
+            ev_ts = ev.timestamp.replace(tzinfo=timezone.utc) if ev.timestamp.tzinfo is None else ev.timestamp.astimezone(timezone.utc)
+            if since_utc is not None and ev_ts < since_utc:
+                continue
+            total_events += 1
+            if ev_ts >= cutoff_24h:
+                events_last_24h += 1
+            ps = ev.asp.parse_status.value
+            parse_counts[ps] = parse_counts.get(ps, 0) + 1
+            ds = ev.event.dataset
+            ds_counts[ds] = ds_counts.get(ds, 0) + 1
+            if ev.source and ev.source.ip:
+                ip_counts[ev.source.ip] = ip_counts.get(ev.source.ip, 0) + 1
+            act = ev.event.action
+            action_counts[act] = action_counts.get(act, 0) + 1
+            b_epoch = (int(ev_ts.timestamp()) // bucket_sec) * bucket_sec
+            b_entry = timeline_counts.setdefault(
+                b_epoch, {"count": 0, "linux": 0, "windows": 0, "web": 0, "network": 0}
+            )
+            b_entry["count"] += 1
+            ds_low = (ds or "").lower()
+            if ds_low.startswith("windows."):
+                b_entry["windows"] += 1
+            elif ds_low.startswith("nginx.") or ds_low.startswith("apache."):
+                b_entry["web"] += 1
+            elif ds_low == "linux.firewall":
+                b_entry["network"] += 1
+            else:
+                b_entry["linux"] += 1
+
+        return {
+            "total_events": total_events,
+            "events_last_24h": events_last_24h,
+            "parse_status_counts": parse_counts,
+            "datasets": [
+                {"label": k, "count": v}
+                for k, v in sorted(ds_counts.items(), key=lambda x: x[1], reverse=True)[:12]
+            ],
+            "top_source_ips": [
+                {"label": k, "count": v}
+                for k, v in sorted(ip_counts.items(), key=lambda x: x[1], reverse=True)[:10]
+            ],
+            "top_actions": [
+                {"label": k, "count": v}
+                for k, v in sorted(action_counts.items(), key=lambda x: x[1], reverse=True)[:10]
+            ],
+            "timeline": [
+                {
+                    "bucket": datetime.fromtimestamp(ep, tz=timezone.utc).isoformat(),
+                    "count": b["count"],
+                    "linux": b["linux"],
+                    "windows": b["windows"],
+                    "web": b["web"],
+                    "network": b["network"],
+                }
+                for ep, b in sorted(timeline_counts.items())[-24:]
+            ],
+        }
+
+    def get_agent_event_counts(self, since_1h: datetime) -> Dict[str, Dict[str, Any]]:
+        since_utc = since_1h.replace(tzinfo=timezone.utc) if since_1h.tzinfo is None else since_1h.astimezone(timezone.utc)
+        stats: Dict[str, Dict[str, Any]] = {}
+        for ev in self._events:
+            aid = ev.agent.id
+            entry = stats.setdefault(aid, {"total_events": 0, "events_last_hour": 0, "datasets": set()})
+            entry["total_events"] += 1
+            ev_ts = ev.timestamp.replace(tzinfo=timezone.utc) if ev.timestamp.tzinfo is None else ev.timestamp.astimezone(timezone.utc)
+            if ev_ts >= since_utc:
+                entry["events_last_hour"] += 1
+            entry["datasets"].add(ev.event.dataset)
+        return {
+            aid: {
+                "total_events": d["total_events"],
+                "events_last_hour": d["events_last_hour"],
+                "datasets": sorted(d["datasets"]),
+            }
+            for aid, d in stats.items()
+        }
 
 
 class InMemoryAlertRepository(IAlertRepository):
@@ -487,10 +596,26 @@ class InMemoryAuthRepository(IAuthRepository):
     def get_agent(self, agent_id: str) -> Optional[AgentRecord]:
         return self._agents.get(agent_id)
 
-    def touch_agent_last_seen(self, agent_id: str, seen_at: datetime) -> None:
+    def list_agents(self) -> List[AgentRecord]:
+        return sorted(self._agents.values(), key=lambda a: a.id)
+
+    def touch_agent_last_seen(
+        self,
+        agent_id: str,
+        seen_at: datetime,
+        hostname: Optional[str] = None,
+        ip_addresses: Optional[List[str]] = None,
+        agent_version: Optional[str] = None,
+    ) -> None:
         rec = self._agents.get(agent_id)
         if rec is not None:
             rec.last_seen = seen_at
+            if hostname:
+                rec.hostname = hostname
+            if ip_addresses:
+                rec.ip_addresses = list(ip_addresses)
+            if agent_version:
+                rec.agent_version = agent_version
 
     def revoke_agent(self, agent_id: str) -> bool:
         rec = self._agents.get(agent_id)

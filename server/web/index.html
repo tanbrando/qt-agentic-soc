@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Agentic SOC Platform — Command Center</title>
-  <link rel="stylesheet" href="/static/styles.css?v=20261120b" />
+  <link rel="stylesheet" href="/static/styles.css?v=20261124a" />
 </head>
 <body>
   <div class="app-layout">
@@ -37,7 +37,17 @@
         </button>
         <button class="nav-item" data-tab="telemetry" role="tab" aria-selected="false">
           <span class="nav-icon"><span class="ui-icon" style="--icon-url: url('/static/icons/magnifying-glass.svg');" aria-hidden="true"></span></span>
-          <span class="nav-label">Cảnh báo &amp; ECS Log</span>
+          <span class="nav-label">KQL Discover &amp; Alerts</span>
+        </button>
+        <button class="nav-item" data-tab="rules" role="tab" aria-selected="false">
+          <span class="nav-icon"><span class="ui-icon" style="--icon-url: url('/static/icons/screwdriver-wrench.svg');" aria-hidden="true"></span></span>
+          <span class="nav-label">Rule Studio</span>
+          <span id="nav-badge-rules" class="nav-badge">0</span>
+        </button>
+        <button class="nav-item" data-tab="agents" role="tab" aria-selected="false">
+          <span class="nav-icon"><span class="ui-icon" style="--icon-url: url('/static/icons/globe.svg');" aria-hidden="true"></span></span>
+          <span class="nav-label">Quản lý Agent</span>
+          <span id="nav-badge-agents" class="nav-badge">0</span>
         </button>
       </nav>
 
@@ -174,22 +184,30 @@
             </article>
           </div>
 
-          <!-- Charts Row 2: Top Rules + Top Attacker IPs -->
-          <div class="charts-grid-2">
+          <!-- Charts Row 2: Top Rules + Top Attacker IPs + Log Datasets -->
+          <div class="charts-grid-3">
             <article class="panel chart-card">
               <div class="panel-header-clean">
-                <h3>Top Quy tắc Phát hiện (Detection Rules)</h3>
-                <span class="chip">MITRE / Sigma</span>
+                <h3>Top Quy tắc Phát hiện</h3>
+                <span class="chip">Sigma-lite</span>
               </div>
               <div id="chart-top-rules" class="hbar-list"></div>
             </article>
 
             <article class="panel chart-card">
               <div class="panel-header-clean">
-                <h3>Top Địa chỉ IP Nguồn Tấn công</h3>
+                <h3>Top IP Nguồn Tấn công</h3>
                 <span class="chip">Source IP</span>
               </div>
               <div id="chart-top-ips" class="hbar-list"></div>
+            </article>
+
+            <article class="panel chart-card">
+              <div class="panel-header-clean">
+                <h3>Phân bổ Nguồn Log (DB)</h3>
+                <span class="chip">Datasets</span>
+              </div>
+              <div id="chart-top-datasets" class="hbar-list"></div>
             </article>
           </div>
 
@@ -403,12 +421,6 @@
                 <label for="filter-alert-rule">Rule ID</label>
                 <select id="filter-alert-rule">
                   <option value="">All Rules</option>
-                  <option value="asp-ssh-bruteforce">asp-ssh-bruteforce</option>
-                  <option value="asp-bruteforce-then-success">asp-bruteforce-then-success</option>
-                  <option value="asp-password-spraying">asp-password-spraying</option>
-                  <option value="asp-sudo-abuse">asp-sudo-abuse</option>
-                  <option value="asp-sudo-to-root-shell">asp-sudo-to-root-shell</option>
-                  <option value="asp-web-scan-404">asp-web-scan-404</option>
                 </select>
               </div>
               <div class="filter-group">
@@ -465,45 +477,75 @@
             </div>
           </div>
 
-          <!-- Sub-panel: ECS Events -->
+          <!-- Sub-panel: ECS Events (KQL Discover) -->
           <div id="subpanel-events" class="subpanel hidden">
-            <form id="events-filter-form" class="filter-bar">
-              <div class="filter-group">
-                <label for="filter-event-ip">Source IP</label>
-                <input id="filter-event-ip" type="text" placeholder="e.g. 203.0.113.77" />
+            <form id="events-filter-form" class="filter-bar kql-discover-form">
+              <div class="kql-bar-row">
+                <div class="filter-group filter-grow">
+                  <label for="filter-event-kql">KQL Search Query (AND / OR / NOT, CIDR, Wildcard *, So sánh số)</label>
+                  <input
+                    id="filter-event-kql"
+                    type="text"
+                    class="mono"
+                    placeholder='Ví dụ: event.dataset:windows.security AND winlog.event_id:4625 AND NOT source.ip:10.0.0.0/8'
+                  />
+                </div>
+                <div class="filter-actions">
+                  <button type="submit" class="btn btn-primary btn-sm">Truy vấn KQL</button>
+                  <button id="events-filter-reset" type="button" class="btn btn-secondary btn-sm">Đặt lại</button>
+                </div>
               </div>
-              <div class="filter-group">
-                <label for="filter-event-user">User Name</label>
-                <input id="filter-event-user" type="text" placeholder="e.g. root" />
+              <div class="kql-chips" id="kql-quick-chips">
+                <span class="kql-chips-label">Gợi ý nhanh:</span>
+                <button type="button" class="kql-chip-btn" data-kql="event.dataset:windows.security AND winlog.event_id:4625">Win Logon Fail (4625)</button>
+                <button type="button" class="kql-chip-btn" data-kql="event.dataset:windows.powershell OR winlog.event_id:4104">PowerShell (4104)</button>
+                <button type="button" class="kql-chip-btn" data-kql="event.action:firewall_block">UFW Block</button>
+                <button type="button" class="kql-chip-btn" data-kql="http.response.status_code>=400">HTTP 4xx/5xx</button>
+                <button type="button" class="kql-chip-btn" data-kql="url.original:*select* OR url.original:*passwd*">Web SQLi/LFI</button>
               </div>
-              <div class="filter-group">
-                <label for="filter-event-action">Event Action</label>
-                <input id="filter-event-action" type="text" placeholder="e.g. ssh_login_failed" />
-              </div>
-              <div class="filter-group">
-                <label for="filter-event-dataset">Dataset</label>
-                <select id="filter-event-dataset">
-                  <option value="">All Datasets</option>
-                  <option value="linux.auth">linux.auth</option>
-                  <option value="apache.access">apache.access</option>
-                  <option value="linux.syslog">linux.syslog</option>
-                  <option value="linux.audit">linux.audit</option>
-                  <option value="linux.kernel">linux.kernel</option>
-                  <option value="linux.package">linux.package</option>
-                </select>
-              </div>
-              <div class="filter-group">
-                <label for="filter-event-parse">Parse Status</label>
-                <select id="filter-event-parse">
-                  <option value="">All</option>
-                  <option value="ok">ok</option>
-                  <option value="unparsed">unparsed</option>
-                  <option value="error">error</option>
-                </select>
-              </div>
-              <div class="filter-actions">
-                <button type="submit" class="btn btn-primary btn-sm">Truy vấn</button>
-                <button id="events-filter-reset" type="button" class="btn btn-secondary btn-sm">Đặt lại</button>
+              <div class="kql-secondary-filters">
+                <div class="filter-group">
+                  <label for="filter-event-ip">Source IP</label>
+                  <input id="filter-event-ip" type="text" placeholder="e.g. 203.0.113.77" />
+                </div>
+                <div class="filter-group">
+                  <label for="filter-event-user">User Name</label>
+                  <input id="filter-event-user" type="text" placeholder="e.g. root" />
+                </div>
+                <div class="filter-group">
+                  <label for="filter-event-action">Event Action</label>
+                  <input id="filter-event-action" type="text" placeholder="e.g. ssh_login_failed" />
+                </div>
+                <div class="filter-group">
+                  <label for="filter-event-agent">Agent ID</label>
+                  <input id="filter-event-agent" type="text" placeholder="e.g. win-01" />
+                </div>
+                <div class="filter-group">
+                  <label for="filter-event-dataset">Dataset</label>
+                  <select id="filter-event-dataset">
+                    <option value="">All Datasets</option>
+                    <option value="linux.auth">linux.auth</option>
+                    <option value="linux.syslog">linux.syslog</option>
+                    <option value="linux.audit">linux.audit</option>
+                    <option value="linux.firewall">linux.firewall</option>
+                    <option value="apache.access">apache.access</option>
+                    <option value="nginx.access">nginx.access</option>
+                    <option value="nginx.error">nginx.error</option>
+                    <option value="windows.security">windows.security</option>
+                    <option value="windows.powershell">windows.powershell</option>
+                    <option value="windows.sysmon">windows.sysmon</option>
+                    <option value="windows.system">windows.system</option>
+                  </select>
+                </div>
+                <div class="filter-group">
+                  <label for="filter-event-parse">Parse Status</label>
+                  <select id="filter-event-parse">
+                    <option value="">All</option>
+                    <option value="ok">ok</option>
+                    <option value="unparsed">unparsed</option>
+                    <option value="error">error</option>
+                  </select>
+                </div>
               </div>
             </form>
 
@@ -534,6 +576,292 @@
               </div>
             </div>
           </div>
+        </section>
+
+        <!-- ==================== TAB 5: DETECTION RULE STUDIO ==================== -->
+        <section id="tab-rules" class="tab-panel hidden">
+          <div class="rules-toolbar panel">
+            <div class="rules-toolbar-left">
+              <input id="rules-search-input" type="text" class="field-input-compact" placeholder="Tìm theo ID, tiêu đề, tag MITRE..." />
+              <select id="rules-filter-level" class="select-compact">
+                <option value="">Tất cả mức độ</option>
+                <option value="critical">Critical</option>
+                <option value="high">High</option>
+                <option value="medium">Medium</option>
+                <option value="low">Low</option>
+              </select>
+            </div>
+            <div class="rules-toolbar-actions">
+              <button id="rules-new-btn" type="button" class="btn btn-primary btn-sm">+ Tạo Rule mới</button>
+              <button id="rules-reload-btn" type="button" class="btn btn-secondary btn-sm">
+                <span class="ui-icon ui-icon-sm" style="--icon-url: url('/static/icons/arrows-rotate.svg');" aria-hidden="true"></span>
+                <span>Hot-Reload Engine</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="rules-studio-grid">
+            <aside class="panel rules-catalog-panel">
+              <div class="panel-header">
+                <h3>Danh mục Rule (<span id="rules-count-label">0</span>)</h3>
+                <span class="panel-hint">Gạt để bật/tắt tức thời</span>
+              </div>
+              <div id="rules-list" class="rules-list">
+                <div class="empty-placeholder">Chưa tải danh sách rule.</div>
+              </div>
+            </aside>
+
+            <div class="rules-workspace-col">
+              <article class="panel rule-editor-panel">
+                <div class="panel-header">
+                  <div>
+                    <h3 id="rule-editor-heading">Soạn thảo Detection Rule (Sigma-lite YAML)</h3>
+                    <span id="rule-editor-sub" class="panel-hint">Hỗ trợ AND/OR/NOT filter, |icontains, |ire, |cidr, |in và Hot-Reload không cần restart</span>
+                  </div>
+                  <div class="rule-editor-top-actions">
+                    <select id="rule-template-select" class="select-compact">
+                      <option value="">-- Nạp Template mẫu --</option>
+                      <option value="match_web">Match: Web Attack (Nginx/Apache)</option>
+                      <option value="event_count_win">Event Count: Windows 4625 Brute Force</option>
+                      <option value="value_count_fw">Value Count: Firewall Port Scan</option>
+                      <option value="sequence_auth">Sequence: Brute Force -> Success</option>
+                    </select>
+                    <div class="mode-toggle-group">
+                      <button type="button" class="btn btn-sm btn-secondary rule-mode-btn active" data-mode="yaml">YAML Editor</button>
+                      <button type="button" class="btn btn-sm btn-secondary rule-mode-btn" data-mode="builder">Form Builder</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Visual Form Builder -->
+                <div id="rule-form-builder" class="rule-builder-wrap hidden">
+                  <div class="builder-grid-2">
+                    <div class="filter-group">
+                      <label for="rb-id">Rule ID (chữ thường, số, dấu -)</label>
+                      <input id="rb-id" type="text" class="mono" placeholder="custom-admin-access" />
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-title">Tiêu đề Rule</label>
+                      <input id="rb-title" type="text" placeholder="Phát hiện truy cập trái phép /admin" />
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-level">Mức độ (Severity)</label>
+                      <select id="rb-level">
+                        <option value="medium">Medium</option>
+                        <option value="high" selected>High</option>
+                        <option value="critical">Critical</option>
+                        <option value="low">Low</option>
+                      </select>
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-type">Kiểu phát hiện (Detection Type)</label>
+                      <select id="rb-type">
+                        <option value="match">match (Khớp sự kiện đơn)</option>
+                        <option value="event_count">event_count (Đếm số lần)</option>
+                        <option value="value_count">value_count (Đếm giá trị phân biệt)</option>
+                      </select>
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-tags">Tags MITRE (phân cách bởi dấu phẩy)</label>
+                      <input id="rb-tags" type="text" placeholder="attack.t1190, custom.web" />
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-desc">Mô tả ngắn</label>
+                      <input id="rb-desc" type="text" placeholder="Cảnh báo khi phát hiện mẫu truy cập bất thường" />
+                    </div>
+                  </div>
+
+                  <div id="rb-stateful-row" class="builder-grid-4 hidden">
+                    <div class="filter-group">
+                      <label for="rb-group-by">Group By (ECS fields)</label>
+                      <input id="rb-group-by" type="text" class="mono" value="source.ip" />
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-timespan">Timespan</label>
+                      <input id="rb-timespan" type="text" class="mono" value="5m" />
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-threshold">Ngưỡng (gte)</label>
+                      <input id="rb-threshold" type="number" min="1" value="5" />
+                    </div>
+                    <div class="filter-group">
+                      <label for="rb-cooldown">Cooldown</label>
+                      <input id="rb-cooldown" type="text" class="mono" value="10m" />
+                    </div>
+                    <div id="rb-vc-field-wrap" class="filter-group hidden">
+                      <label for="rb-vc-field">Distinct Field (value_count)</label>
+                      <input id="rb-vc-field" type="text" class="mono" value="destination.port" />
+                    </div>
+                  </div>
+
+                  <div class="builder-section">
+                    <div class="builder-section-head">
+                      <span>Điều kiện khớp (Selection - AND)</span>
+                      <button id="rb-add-cond-btn" type="button" class="btn btn-ghost btn-sm">+ Thêm điều kiện</button>
+                    </div>
+                    <div id="rb-cond-rows" class="builder-rows"></div>
+                  </div>
+
+                  <div class="builder-section">
+                    <div class="builder-section-head">
+                      <span>Ngoại lệ / Whitelist (Filter - NOT)</span>
+                      <button id="rb-add-filter-btn" type="button" class="btn btn-ghost btn-sm">+ Thêm ngoại lệ</button>
+                    </div>
+                    <div id="rb-filter-rows" class="builder-rows"></div>
+                  </div>
+
+                  <div class="builder-footer">
+                    <button id="rb-sync-yaml-btn" type="button" class="btn btn-primary btn-sm">Sinh &amp; Đồng bộ sang YAML →</button>
+                  </div>
+                </div>
+
+                <!-- YAML Code Editor -->
+                <div id="rule-yaml-wrap" class="rule-yaml-wrap">
+                  <textarea id="rule-yaml-textarea" class="rule-editor-textarea mono" spellcheck="false" rows="16" placeholder="Nhập nội dung Rule YAML chuẩn Sigma-lite..."></textarea>
+                </div>
+
+                <div class="rule-editor-footer">
+                  <div id="rule-editor-status" class="panel-hint">Chế độ tạo mới hoặc chọn một Rule ở danh sách bên trái.</div>
+                  <div class="rule-editor-btns">
+                    <button id="rule-delete-btn" type="button" class="btn btn-danger-outline btn-sm hidden">Xóa Rule</button>
+                    <button id="rule-save-btn" type="button" class="btn btn-primary btn-sm">Lưu &amp; Hot-Reload</button>
+                  </div>
+                </div>
+              </article>
+
+              <!-- Live Logtest Sandbox -->
+              <article class="panel sandbox-panel">
+                <div class="panel-header">
+                  <div>
+                    <h3>Live Logtest Sandbox (Kiểm thử Rule trước khi áp dụng)</h3>
+                    <span class="panel-hint">Chạy cô lập hoàn toàn trong bộ nhớ, không ghi Alert/Case thật vào DB</span>
+                  </div>
+                  <div class="mode-toggle-group">
+                    <button type="button" class="btn btn-sm btn-secondary sandbox-mode-btn active" data-smode="raw">Test Log mẫu</button>
+                    <button type="button" class="btn btn-sm btn-secondary sandbox-mode-btn" data-smode="db">Test trên DB lịch sử</button>
+                  </div>
+                </div>
+
+                <div id="sandbox-raw-wrap" class="sandbox-body">
+                  <div class="sandbox-controls">
+                    <div class="filter-group">
+                      <label for="sandbox-log-type">Nguồn Log (Parser)</label>
+                      <select id="sandbox-log-type">
+                        <option value="winevent">winevent (Windows Event XML/JSON)</option>
+                        <option value="nginx">nginx (Nginx Access/Error)</option>
+                        <option value="firewall">firewall (UFW / iptables)</option>
+                        <option value="auth">auth (Linux SSH/Sudo)</option>
+                        <option value="apache">apache (Apache Access)</option>
+                        <option value="audit">audit (Linux auditd)</option>
+                        <option value="syslog">syslog (Generic Syslog)</option>
+                      </select>
+                    </div>
+                    <button id="sandbox-fill-sample-btn" type="button" class="btn btn-ghost btn-sm">Điền log mẫu nhanh</button>
+                    <button id="sandbox-run-btn" type="button" class="btn btn-primary btn-sm">Chạy thử Rule (Sandbox)</button>
+                  </div>
+                  <textarea id="sandbox-raw-lines" class="sandbox-textarea mono" rows="5" placeholder="Dán 1 hoặc nhiều dòng log thô vào đây để kiểm thử parser & rule..."></textarea>
+                </div>
+
+                <div id="sandbox-db-wrap" class="sandbox-body hidden">
+                  <div class="sandbox-controls">
+                    <div class="filter-group">
+                      <label for="sandbox-db-dataset">Lọc Dataset (tùy chọn)</label>
+                      <select id="sandbox-db-dataset">
+                        <option value="">Tất cả Dataset</option>
+                        <option value="windows.security">windows.security</option>
+                        <option value="windows.powershell">windows.powershell</option>
+                        <option value="nginx.access">nginx.access</option>
+                        <option value="apache.access">apache.access</option>
+                        <option value="linux.firewall">linux.firewall</option>
+                        <option value="linux.auth">linux.auth</option>
+                        <option value="linux.audit">linux.audit</option>
+                      </select>
+                    </div>
+                    <div class="filter-group">
+                      <label for="sandbox-db-limit">Số lượng sự kiện gần nhất</label>
+                      <input id="sandbox-db-limit" type="number" min="10" max="2000" value="500" />
+                    </div>
+                    <button id="sandbox-run-db-btn" type="button" class="btn btn-primary btn-sm">Chạy thử trên DB lịch sử</button>
+                  </div>
+                </div>
+
+                <div id="sandbox-result" class="sandbox-result">
+                  <div class="empty-placeholder">Bấm "Chạy thử Rule" để xem kết quả chuẩn hóa ECS và danh sách Alert mô phỏng.</div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 6: AGENT FLEET HEALTH ==================== -->
+        <section id="tab-agents" class="tab-panel hidden">
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <div class="kpi-top">
+                <span class="kpi-label">Tổng số Agent đăng ký</span>
+                <span class="kpi-icon kpi-icon-neutral"><span class="ui-icon" style="--icon-url: url('/static/icons/globe.svg');" aria-hidden="true"></span></span>
+              </div>
+              <div id="fleet-kpi-total" class="kpi-value">0</div>
+              <div id="fleet-kpi-never" class="kpi-sub">0 chưa gửi dữ liệu</div>
+            </article>
+
+            <article class="kpi-card kpi-success">
+              <div class="kpi-top">
+                <span class="kpi-label">Đang Online (&le; 90s)</span>
+                <span class="kpi-icon kpi-icon-success"><span class="ui-icon" style="--icon-url: url('/static/icons/check.svg');" aria-hidden="true"></span></span>
+              </div>
+              <div id="fleet-kpi-online" class="kpi-value">0</div>
+              <div class="kpi-sub">Đang đẩy log ổn định</div>
+            </article>
+
+            <article class="kpi-card kpi-danger">
+              <div class="kpi-top">
+                <span class="kpi-label">Im lặng / Mất tín hiệu</span>
+                <span class="kpi-icon kpi-icon-danger"><span class="ui-icon" style="--icon-url: url('/static/icons/triangle-exclamation.svg');" aria-hidden="true"></span></span>
+              </div>
+              <div id="fleet-kpi-silent" class="kpi-value">0</div>
+              <div id="fleet-kpi-revoked" class="kpi-sub">0 đã thu hồi khóa</div>
+            </article>
+
+            <article class="kpi-card kpi-accent">
+              <div class="kpi-top">
+                <span class="kpi-label">Tổng lượng Log thu thập</span>
+                <span class="kpi-icon kpi-icon-accent"><span class="ui-icon" style="--icon-url: url('/static/icons/file-lines.svg');" aria-hidden="true"></span></span>
+              </div>
+              <div id="fleet-kpi-events" class="kpi-value">0</div>
+              <div id="fleet-kpi-events-1h" class="kpi-sub">0 events trong 1 giờ qua</div>
+            </article>
+          </div>
+
+          <article class="panel table-panel">
+            <div class="panel-header">
+              <div>
+                <h3>Danh sách Máy trạm Agent (Endpoint Fleet)</h3>
+                <span class="panel-hint">Trạng thái Online được cập nhật theo heartbeat mỗi lần Agent gửi batch log</span>
+              </div>
+            </div>
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Trạng thái</th>
+                    <th>Agent ID</th>
+                    <th>Hostname</th>
+                    <th>Địa chỉ IP</th>
+                    <th>Version</th>
+                    <th>Datasets đang thu thập</th>
+                    <th>Tổng Events</th>
+                    <th>1h qua</th>
+                    <th>Lần cuối thấy</th>
+                    <th>Hành động</th>
+                  </tr>
+                </thead>
+                <tbody id="agents-table-body">
+                  <tr><td colspan="10" class="empty-cell">Chưa có Agent nào được đăng ký.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
         </section>
       </main>
     </div>
@@ -593,6 +921,6 @@
     </div>
   </div>
 
-  <script type="module" src="/static/app.js?v=20261120b"></script>
+  <script type="module" src="/static/app.js?v=20261124a"></script>
 </body>
 </html>

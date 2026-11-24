@@ -80,3 +80,8 @@ reports/
 Thumbs.db
 desktop.ini
 
+# Frontend Node dependencies
+node_modules/
+web/.vite/
+
+

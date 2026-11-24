@@ -1,0 +1,25 @@
+id: asp-win-logon-bruteforce
+title: Windows Logon Brute Force (Event 4625)
+level: high
+enabled: true
+description: Phát hiện nhiều lần đăng nhập thất bại liên tiếp trên Windows Security Event ID 4625 từ cùng một địa chỉ IP nguồn.
+author: ASP SIEM Team
+tags:
+  - attack.t1110
+  - windows.security
+cooldown: 10m
+selection:
+  event.dataset: windows.security
+  winlog.event_id: 4625
+filter:
+  - source.ip|cidr:
+      - 127.0.0.0/8
+      - ::1/128
+  - user.name|endswith: "$"
+detection:
+  type: event_count
+  group_by:
+    - source.ip
+  timespan: 5m
+  condition:
+    gte: 5

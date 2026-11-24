@@ -3,6 +3,17 @@ import { apiFetch } from "../api.js";
 import { els, state } from "../state.js";
 import { formatDate, openModal, severityBadge } from "../ui.js";
 
+export function syncAlertRuleOptions(rules) {
+  if (!els.filterAlertRule) return;
+  const current = els.filterAlertRule.value;
+  const opts = ['<option value="">All Rules</option>'];
+  (rules || []).forEach((r) => {
+    opts.push(`<option value="${escapeHtml(r.id)}">${escapeHtml(r.id)}</option>`);
+  });
+  els.filterAlertRule.innerHTML = opts.join("");
+  if (current) els.filterAlertRule.value = current;
+}
+
 export async function loadAlerts(onJumpCase) {
   if (!state.token) return;
   const params = new URLSearchParams({ limit: "200" });
@@ -53,9 +64,11 @@ export async function loadAlerts(onJumpCase) {
 export async function loadEvents() {
   if (!state.token) return;
   const params = new URLSearchParams({ limit: "200" });
+  if (els.filterEventKql?.value.trim()) params.set("q", els.filterEventKql.value.trim());
   if (els.filterEventIp.value.trim()) params.set("source_ip", els.filterEventIp.value.trim());
   if (els.filterEventUser.value.trim()) params.set("user_name", els.filterEventUser.value.trim());
   if (els.filterEventAction.value.trim()) params.set("action", els.filterEventAction.value.trim());
+  if (els.filterEventAgent?.value.trim()) params.set("agent_id", els.filterEventAgent.value.trim());
   if (els.filterEventDataset.value) params.set("dataset", els.filterEventDataset.value);
   if (els.filterEventParse.value) params.set("parse_status", els.filterEventParse.value);
 
@@ -69,12 +82,12 @@ export async function loadEvents() {
     dsCounts.set(ds, (dsCounts.get(ds) || 0) + 1);
   });
   els.telemetryMiniSummary.innerHTML = Array.from(dsCounts.entries())
-    .slice(0, 4)
+    .slice(0, 5)
     .map(([ds, cnt]) => `<span class="chip">${escapeHtml(ds)}: ${cnt}</span>`)
     .join("");
 
   if (!events.length) {
-    els.eventsTableBody.innerHTML = '<tr><td colspan="9" class="empty-cell">Không tìm thấy ECS event nào.</td></tr>';
+    els.eventsTableBody.innerHTML = '<tr><td colspan="9" class="empty-cell">Không tìm thấy ECS event nào khớp truy vấn.</td></tr>';
     return;
   }
 

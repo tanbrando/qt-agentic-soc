@@ -26,10 +26,12 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from server.src.api.dependencies import get_container
+from server.src.api.v1.agents import router as agents_router
 from server.src.api.v1.alerts import router as alerts_router
 from server.src.api.v1.cases import router as cases_router
 from server.src.api.v1.events import router as events_router
 from server.src.api.v1.ingest import router as ingest_router
+from server.src.api.v1.rules import router as rules_router
 from server.src.common.config import ServerConfig
 
 logger = logging.getLogger("agentic_soc.server")
@@ -89,7 +91,7 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=list(_startup_cfg.cors_origins),
     allow_credentials=False,
-    allow_methods=["GET", "POST", "PATCH", "OPTIONS"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
 )
 
@@ -136,15 +138,23 @@ app.include_router(ingest_router)
 app.include_router(alerts_router)
 app.include_router(events_router)
 app.include_router(cases_router)
+app.include_router(rules_router)
+app.include_router(agents_router)
 
 WEB_DIR = Path(__file__).resolve().parent / "web"
+WEB_DIST_DIR = Path(__file__).resolve().parent / "web_dist"
+if (WEB_DIST_DIR / "assets").is_dir():
+    app.mount("/assets", StaticFiles(directory=str(WEB_DIST_DIR / "assets")), name="web-assets")
 if WEB_DIR.is_dir():
     app.mount("/static", StaticFiles(directory=str(WEB_DIR)), name="web-static")
 
 
 @app.get("/", include_in_schema=False)
 def serve_dashboard():
-    """Serves the SOC Web Dashboard SPA."""
+    """Serves the React SOC Web Dashboard SPA (falls back to legacy static UI if unbuilt)."""
+    dist_index = WEB_DIST_DIR / "index.html"
+    if dist_index.is_file():
+        return FileResponse(dist_index)
     return FileResponse(WEB_DIR / "index.html")
 
 

@@ -60,7 +60,13 @@ def ingest_logs(
         )
 
     try:
-        auth_repo.touch_agent_last_seen(auth_agent.id, datetime.now(timezone.utc))
+        auth_repo.touch_agent_last_seen(
+            auth_agent.id,
+            datetime.now(timezone.utc),
+            hostname=batch.agent.hostname,
+            ip_addresses=batch.agent.ip,
+            agent_version=batch.agent.version,
+        )
         return service.ingest_batch(batch)
     except psycopg.OperationalError as exc:
         raise HTTPException(

@@ -1,17 +1,19 @@
 """
-Generic YAML-driven Rule Classes (Sections 9.0, 9.2, 9.3, 9.5).
-Implements MatchRule, EventCountRule, ValueCountRule, and SequenceRule.
+Generic YAML-driven Rule Classes (Sections 9.0, 9.2, 9.3, 9.5 + Sigma-lite v1.2).
+Implements MatchRule, EventCountRule, ValueCountRule, and SequenceRule with
+boolean OR/NOT filters, case-insensitive operators, and CIDR subnet matching.
 """
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List, Optional, Pattern, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Pattern, Set, Tuple, Union
 
 from server.src.common.schemas import Alert, AlertLevel, ECSEvent, LogType
 from server.src.engine.base import BaseRule
-from server.src.engine.loader import RuleYamlSpec
+from server.src.engine.loader import BoolNode, RuleYamlSpec, parse_condition_expr
 from server.src.engine.state_store import ISlidingWindowStore, InMemorySlidingWindowStore, WindowEntry
 
 MAX_RULE_REGEX_INPUT_LEN = 4096
@@ -21,8 +23,8 @@ MAX_ALERT_EVENT_UIDS = 200
 def extract_ecs_field(event: ECSEvent, dotted_path: str) -> Any:
     """
     Fast dotted-path field extractor over ECSEvent attributes and extra fields.
-    Supports ECS keys such as 'event.action', 'source.ip', 'http.response.status_code',
-    'asp.sudo_target_user', 'process.args', etc.
+    Supports ECS keys such as 'event.action', 'source.ip', 'destination.port',
+    'winlog.event_id', 'http.response.status_code', 'asp.sudo_target_user', etc.
     """
     cur: Any = event
     for part in dotted_path.split("."):
@@ -67,6 +69,13 @@ def _build_field_predicate(raw_key: str, expected: Any) -> Callable[[ECSEvent], 
     compiled_re: Optional[Pattern[str]] = None
     if op == "re":
         compiled_re = re.compile(str(expected))
+    elif op == "ire":
+        compiled_re = re.compile(str(expected), re.IGNORECASE)
+
+    compiled_networks: List[Any] = []
+    if op == "cidr":
+        targets = expected if isinstance(expected, list) else [expected]
+        compiled_networks = [ipaddress.ip_network(str(t).strip(), strict=False) for t in targets]
 
     def _matches(event: ECSEvent) -> bool:
         val = extract_ecs_field(event, field_path)
@@ -78,7 +87,7 @@ def _build_field_predicate(raw_key: str, expected: Any) -> Callable[[ECSEvent], 
         if val is None:
             return False
 
-        if op == "eq":
+        if op in ("eq", "in"):
             if isinstance(expected, list):
                 if isinstance(val, list):
                     return any(item in expected for item in val)
@@ -87,6 +96,12 @@ def _build_field_predicate(raw_key: str, expected: Any) -> Callable[[ECSEvent], 
                 return expected in val
             return val == expected
 
+        if op == "iin":
+            targets = [str(t).casefold() for t in (expected if isinstance(expected, list) else [expected])]
+            if isinstance(val, list):
+                return any(str(item).casefold() in targets for item in val)
+            return str(val).casefold() in targets
+
         if op == "contains":
             targets = expected if isinstance(expected, list) else [expected]
             if isinstance(val, list):
@@ -94,20 +109,50 @@ def _build_field_predicate(raw_key: str, expected: Any) -> Callable[[ECSEvent], 
             val_s = str(val)
             return any(str(t) in val_s for t in targets)
 
+        if op == "icontains":
+            targets = [str(t).casefold() for t in (expected if isinstance(expected, list) else [expected])]
+            if isinstance(val, list):
+                return any(t in str(item).casefold() for item in val for t in targets)
+            val_s = str(val).casefold()
+            return any(t in val_s for t in targets)
+
         if op == "startswith":
             targets = expected if isinstance(expected, list) else [expected]
             val_s = str(val)
             return any(val_s.startswith(str(t)) for t in targets)
+
+        if op == "istartswith":
+            targets = [str(t).casefold() for t in (expected if isinstance(expected, list) else [expected])]
+            val_s = str(val).casefold()
+            return any(val_s.startswith(t) for t in targets)
 
         if op == "endswith":
             targets = expected if isinstance(expected, list) else [expected]
             val_s = str(val)
             return any(val_s.endswith(str(t)) for t in targets)
 
-        if op == "re":
+        if op == "iendswith":
+            targets = [str(t).casefold() for t in (expected if isinstance(expected, list) else [expected])]
+            val_s = str(val).casefold()
+            return any(val_s.endswith(t) for t in targets)
+
+        if op in ("re", "ire"):
             assert compiled_re is not None
+            if isinstance(val, list):
+                return any(compiled_re.search(str(item)[:MAX_RULE_REGEX_INPUT_LEN]) is not None for item in val)
             bounded = str(val)[:MAX_RULE_REGEX_INPUT_LEN]
             return compiled_re.search(bounded) is not None
+
+        if op == "cidr":
+            candidates = val if isinstance(val, list) else [val]
+            for item in candidates:
+                try:
+                    addr = ipaddress.ip_address(str(item).strip())
+                except ValueError:
+                    continue
+                if any(addr in net for net in compiled_networks):
+                    return True
+            return False
 
         if op in ("gte", "gt", "lte", "lt"):
             try:
@@ -136,6 +181,85 @@ def compile_selection(selection: Dict[str, Any]) -> Callable[[ECSEvent], bool]:
     return lambda ev: all(pred(ev) for pred in predicates)
 
 
+def _compile_bool_ast(
+    node: BoolNode,
+    named_preds: Dict[str, Callable[[ECSEvent], bool]],
+) -> Callable[[ECSEvent], bool]:
+    if node.kind == "ref":
+        return named_preds[str(node.value)]
+    if node.kind == "not":
+        child = _compile_bool_ast(node.value, named_preds)
+        return lambda ev: not child(ev)
+    if node.kind == "and":
+        left = _compile_bool_ast(node.value[0], named_preds)
+        right = _compile_bool_ast(node.value[1], named_preds)
+        return lambda ev: left(ev) and right(ev)
+    if node.kind == "or":
+        left = _compile_bool_ast(node.value[0], named_preds)
+        right = _compile_bool_ast(node.value[1], named_preds)
+        return lambda ev: left(ev) or right(ev)
+    raise ValueError(f"Unsupported AST node kind: {node.kind!r}")
+
+
+def compile_matcher_blocks(
+    selection: Dict[str, Any],
+    any_of: Optional[List[Dict[str, Any]]] = None,
+    filter_spec: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None,
+    selections: Optional[Dict[str, Dict[str, Any]]] = None,
+    condition_expr: Optional[str] = None,
+) -> Callable[[ECSEvent], bool]:
+    """
+    Compiles full Sigma-lite event matching logic combining:
+    - `selection` (AND)
+    - `any_of` (OR across blocks)
+    - `selections` + `condition_expr` (arbitrary boolean AND/OR/NOT tree)
+    - `filter` (exclusion / NOT — single dict or list of dicts)
+    """
+    positive_preds: List[Callable[[ECSEvent], bool]] = []
+
+    if selection:
+        positive_preds.append(compile_selection(selection))
+
+    if any_of:
+        branch_preds = [compile_selection(branch) for branch in any_of]
+        positive_preds.append(lambda ev, bp=branch_preds: any(p(ev) for p in bp))
+
+    if selections and condition_expr:
+        named = {name: compile_selection(mapping) for name, mapping in selections.items()}
+        ast = parse_condition_expr(condition_expr, set(named.keys()))
+        positive_preds.append(_compile_bool_ast(ast, named))
+
+    filter_preds: List[Callable[[ECSEvent], bool]] = []
+    if isinstance(filter_spec, dict) and filter_spec:
+        filter_preds.append(compile_selection(filter_spec))
+    elif isinstance(filter_spec, list):
+        for item in filter_spec:
+            if item:
+                filter_preds.append(compile_selection(item))
+
+    def _match(event: ECSEvent) -> bool:
+        for pred in positive_preds:
+            if not pred(event):
+                return False
+        for fpred in filter_preds:
+            if fpred(event):
+                return False
+        return True
+
+    return _match
+
+
+def compile_rule_predicate(spec: RuleYamlSpec) -> Callable[[ECSEvent], bool]:
+    """Compiles the top-level event matcher for a RuleYamlSpec."""
+    return compile_matcher_blocks(
+        selection=spec.selection,
+        any_of=spec.any_of,
+        filter_spec=spec.filter,
+        selections=spec.selections,
+        condition_expr=spec.condition_expr,
+    )
+
+
 class _GenericStatefulRuleBase(BaseRule):
     """Shared group_by and cooldown helpers for YAML-driven stateful rules."""
 
@@ -151,6 +275,7 @@ class _GenericStatefulRuleBase(BaseRule):
         self.rule_id = spec.id
         self.rule_name = spec.title
         self.level: AlertLevel = spec.level
+        self.enabled: bool = spec.enabled
         self.tags: List[str] = list(spec.tags)
         self.cooldown_seconds: int = spec.cooldown_seconds
         self.timespan_seconds: int = spec.timespan_seconds
@@ -159,7 +284,7 @@ class _GenericStatefulRuleBase(BaseRule):
         self.allowed_lateness_seconds = allowed_lateness_seconds
 
     def applies_to(self, event: ECSEvent) -> bool:
-        return True
+        return self.enabled
 
     def _extract_group(self, event: ECSEvent) -> Optional[Tuple[str, Dict[str, Any]]]:
         """
@@ -188,23 +313,30 @@ class MatchRule(BaseRule):
         self.rule_id = spec.id
         self.rule_name = spec.title
         self.level: AlertLevel = spec.level
+        self.enabled: bool = spec.enabled
         self.tags: List[str] = list(spec.tags)
-        self._predicate = compile_selection(spec.selection)
+        self._predicate = compile_rule_predicate(spec)
 
     def applies_to(self, event: ECSEvent) -> bool:
-        return True
+        return self.enabled
 
     def evaluate(self, event: ECSEvent, replay_only: bool = False) -> Optional[Alert]:
-        if not self._predicate(event) or replay_only:
+        if not self.enabled or not self._predicate(event) or replay_only:
             return None
 
         group_key: Dict[str, Any] = {"host.name": event.host.name}
         if event.source and event.source.ip:
             group_key["source.ip"] = event.source.ip
+        if event.destination and event.destination.ip:
+            group_key["destination.ip"] = event.destination.ip
         if event.user and event.user.name:
             group_key["user.name"] = event.user.name
         if event.process and event.process.args:
-            group_key["process.args"] = event.process.args
+            group_key["process.args"] = event.process.args[:300]
+        if event.url and event.url.original:
+            group_key["url.original"] = event.url.original[:300]
+        if event.winlog and event.winlog.event_id is not None:
+            group_key["winlog.event_id"] = event.winlog.event_id
         if event.event.action:
             group_key["event.action"] = event.event.action
         if event.asp and event.asp.sudo_target_user:
@@ -239,12 +371,12 @@ class EventCountRule(_GenericStatefulRuleBase):
         allowed_lateness_seconds: int = 60,
     ) -> None:
         super().__init__(spec, state_store, allowed_lateness_seconds)
-        self._predicate = compile_selection(spec.selection)
+        self._predicate = compile_rule_predicate(spec)
         assert spec.detection.condition is not None
         self.threshold = int(spec.detection.condition["gte"])
 
     def evaluate(self, event: ECSEvent, replay_only: bool = False) -> Optional[Alert]:
-        if not self._predicate(event):
+        if not self.enabled or not self._predicate(event):
             return None
         grouped = self._extract_group(event)
         if grouped is None:
@@ -300,13 +432,13 @@ class ValueCountRule(_GenericStatefulRuleBase):
         allowed_lateness_seconds: int = 60,
     ) -> None:
         super().__init__(spec, state_store, allowed_lateness_seconds)
-        self._predicate = compile_selection(spec.selection)
+        self._predicate = compile_rule_predicate(spec)
         assert spec.detection.condition is not None
         self.target_field = str(spec.detection.condition["field"])
         self.threshold = int(spec.detection.condition["gte"])
 
     def evaluate(self, event: ECSEvent, replay_only: bool = False) -> Optional[Alert]:
-        if not self._predicate(event):
+        if not self.enabled or not self._predicate(event):
             return None
         grouped = self._extract_group(event)
         if grouped is None:
@@ -374,7 +506,15 @@ class SequenceRule(_GenericStatefulRuleBase):
         super().__init__(spec, state_store, allowed_lateness_seconds)
         assert spec.detection.steps is not None and len(spec.detection.steps) >= 2
         self._steps = [
-            (compile_selection(st.selection), st.min_count) for st in spec.detection.steps
+            (
+                compile_matcher_blocks(
+                    selection=st.selection,
+                    any_of=st.any_of,
+                    filter_spec=st.filter,
+                ),
+                st.min_count,
+            )
+            for st in spec.detection.steps
         ]
 
     def _bucket_for_step(self, group_str: str, step_idx: int) -> str:
@@ -417,6 +557,9 @@ class SequenceRule(_GenericStatefulRuleBase):
         return None
 
     def evaluate(self, event: ECSEvent, replay_only: bool = False) -> Optional[Alert]:
+        if not self.enabled:
+            return None
+
         matched_step_indices = [
             idx for idx, (pred, _) in enumerate(self._steps) if pred(event)
         ]

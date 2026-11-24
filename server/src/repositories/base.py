@@ -6,7 +6,7 @@ and Agent/Operator Authentication (Synchronous).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
@@ -37,7 +37,13 @@ def build_parse_error_event(
     log_type_val: str,
 ) -> ECSEvent:
     """Builds a standardized ECS fallback event when a parser raises an unexpected exception."""
-    dataset = "apache.access" if log_type_val == "apache" else f"linux.{log_type_val}"
+    _ds_map = {
+        "apache": "apache.access",
+        "nginx": "nginx.access",
+        "firewall": "linux.firewall",
+        "winevent": "windows.eventlog",
+    }
+    dataset = _ds_map.get(log_type_val, f"linux.{log_type_val}")
     return ECSEvent(
         timestamp=collected_at,
         event=EcsEventMeta(
@@ -76,6 +82,8 @@ class AgentRecord:
     created_at: Optional[datetime] = None
     revoked_at: Optional[datetime] = None
     last_seen: Optional[datetime] = None
+    ip_addresses: List[str] = field(default_factory=list)
+    agent_version: Optional[str] = None
 
 
 @dataclass
@@ -148,10 +156,26 @@ class ILogRepository(ABC):
         parse_status: Optional[ParseStatus] = None,
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
+        q: Optional[str] = None,
+        agent_id: Optional[str] = None,
         limit: int = 100,
         offset: int = 0,
     ) -> List[ECSEvent]:
-        """Lists normalized events with filtering and pagination, newest first."""
+        """Lists normalized events with filtering, KQL-lite query, and pagination, newest first."""
+        pass
+
+    @abstractmethod
+    def get_event_stats(
+        self,
+        since: Optional[datetime] = None,
+        bucket_minutes: int = 60,
+    ) -> Dict[str, Any]:
+        """Computes aggregated telemetry statistics (totals, datasets, top IPs/actions, timeline)."""
+        pass
+
+    @abstractmethod
+    def get_agent_event_counts(self, since_1h: datetime) -> Dict[str, Dict[str, Any]]:
+        """Returns per-agent total event count, last-hour event count, and active datasets."""
         pass
 
 
@@ -312,7 +336,18 @@ class IAuthRepository(ABC):
         pass
 
     @abstractmethod
-    def touch_agent_last_seen(self, agent_id: str, seen_at: datetime) -> None:
+    def list_agents(self) -> List[AgentRecord]:
+        pass
+
+    @abstractmethod
+    def touch_agent_last_seen(
+        self,
+        agent_id: str,
+        seen_at: datetime,
+        hostname: Optional[str] = None,
+        ip_addresses: Optional[List[str]] = None,
+        agent_version: Optional[str] = None,
+    ) -> None:
         pass
 
     @abstractmethod

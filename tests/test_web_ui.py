@@ -15,7 +15,7 @@ from starlette.requests import Request
 from starlette.responses import FileResponse
 from starlette.routing import Mount
 
-from server.main import WEB_DIR, app, serve_dashboard
+from server.main import WEB_DIR, WEB_DIST_DIR, app, serve_dashboard
 from server.src.api.dependencies import require_operator_scope, reset_container
 from server.src.api.v1.cases import update_case_status
 from server.src.common.schemas import AlertLevel, Case, CaseStatus, CaseStatusUpdate
@@ -40,6 +40,17 @@ def test_web_dashboard_routes_and_static_assets():
 
     resp = serve_dashboard()
     assert isinstance(resp, FileResponse)
+    dist_index = WEB_DIST_DIR / "index.html"
+    assert dist_index.is_file()
+    dist_html = dist_index.read_text(encoding="utf-8")
+    assert "ASP Threat Center" in dist_html
+    assert "/assets/" in dist_html
+    assert any(p.suffix == ".js" for p in (WEB_DIST_DIR / "assets").iterdir())
+    assert any(p.suffix == ".css" for p in (WEB_DIST_DIR / "assets").iterdir())
+
+    asset_mounts = [r for r in app.routes if isinstance(r, Mount) and r.path == "/assets"]
+    assert len(asset_mounts) == 1
+
     index_path = WEB_DIR / "index.html"
     assert index_path.is_file()
     html = index_path.read_text(encoding="utf-8")
@@ -50,6 +61,10 @@ def test_web_dashboard_routes_and_static_assets():
     assert 'data-tab="cases"' in html
     assert 'data-tab="ai-flow"' in html
     assert 'data-tab="telemetry"' in html
+    assert 'data-tab="rules"' in html
+    assert 'data-tab="agents"' in html
+    assert "filter-event-kql" in html
+    assert "rule-yaml-textarea" in html
     assert "langgraph-diagram" in html
     assert "chart-severity-donut" in html
     assert "chart-alerts-timeline" in html
@@ -73,6 +88,8 @@ def test_web_dashboard_routes_and_static_assets():
         "js/views/cases.js",
         "js/views/aiFlow.js",
         "js/views/telemetry.js",
+        "js/views/rules.js",
+        "js/views/agents.js",
     ):
         asset_path = WEB_DIR / asset_name
         assert asset_path.is_file()

@@ -53,12 +53,18 @@ from server.src.repositories.postgres import (
     PostgresLogRepository,
 )
 from server.src.services.ingestion_service import IngestionService
+from server.src.services.rule_manager import RuleManagerService
 
 
 class Container:
     """Dependency injection container holding system singletons."""
 
-    def __init__(self, db_url: Optional[str] = None, force_memory: bool = False) -> None:
+    def __init__(
+        self,
+        db_url: Optional[str] = None,
+        force_memory: bool = False,
+        rules_dir: Optional[Path] = None,
+    ) -> None:
         cfg = ServerConfig.from_env()
         effective_db_url = None if force_memory else (db_url or cfg.db_url)
         effective_ai_db_url = None if force_memory else cfg.ai_db_url
@@ -96,11 +102,12 @@ class Container:
         self.case_idle_timeout_seconds = parse_duration_seconds(cfg.case_idle_timeout)
 
         allowed_lateness_sec = parse_duration_seconds(cfg.allowed_lateness)
-        rules_path = Path(cfg.rules_dir)
-        if not rules_path.exists() and cfg.rules_dir == "rules/":
+        rules_path = Path(rules_dir) if rules_dir is not None else Path(cfg.rules_dir)
+        if rules_dir is None and not rules_path.exists() and cfg.rules_dir == "rules/":
             fallback_rules = Path(__file__).resolve().parents[3] / "rules"
             if fallback_rules.exists():
                 rules_path = fallback_rules
+        self.rules_path = rules_path
 
         rule_specs = load_rule_specs_from_dir(rules_path)
         self.rule_engine = RuleEngine(
@@ -123,13 +130,26 @@ class Container:
                 allowed_lateness_seconds=allowed_lateness_sec,
             )
 
+        future_tol_sec = parse_duration_seconds(cfg.future_ts_tolerance)
+        self.rule_manager = RuleManagerService(
+            rules_dir=self.rules_path,
+            rule_engine=self.rule_engine,
+            window_store=self.window_store,
+            engine_lock=self.engine_lock,
+            log_repo=self.log_repo,
+            alert_repo=self.alert_repo,
+            allowed_lateness_seconds=allowed_lateness_sec,
+            default_timezone=cfg.default_timezone,
+            future_tolerance_seconds=future_tol_sec,
+        )
+
         self.ingestion_service = IngestionService(
             log_repository=self.log_repo,
             alert_repository=self.alert_repo,
             rule_engine=self.rule_engine,
             engine_lock=self.engine_lock,
             default_timezone=cfg.default_timezone,
-            future_tolerance_seconds=parse_duration_seconds(cfg.future_ts_tolerance),
+            future_tolerance_seconds=future_tol_sec,
             case_idle_timeout_seconds=self.case_idle_timeout_seconds,
         )
 
@@ -192,17 +212,25 @@ def get_container() -> Container:
     return _container
 
 
-def reset_container(db_url: Optional[str] = None, force_memory: bool = False) -> Container:
+def reset_container(
+    db_url: Optional[str] = None,
+    force_memory: bool = False,
+    rules_dir: Optional[Path] = None,
+) -> Container:
     """Resets container (useful for test isolation)."""
     global _container
     if _container is not None:
         _container.close()
-    _container = Container(db_url=db_url, force_memory=force_memory)
+    _container = Container(db_url=db_url, force_memory=force_memory, rules_dir=rules_dir)
     return _container
 
 
 def get_ingestion_service() -> IngestionService:
     return get_container().ingestion_service
+
+
+def get_rule_manager() -> RuleManagerService:
+    return get_container().rule_manager
 
 
 def get_log_repository() -> ILogRepository:
@@ -291,6 +319,11 @@ def require_agent_auth(
 
 def require_operator_scope(required_scope: str) -> Callable[..., OperatorRecord]:
     """Dependency factory verifying operator Bearer token and required scope."""
+    return require_any_operator_scope(required_scope)
+
+
+def require_any_operator_scope(*allowed_scopes: str) -> Callable[..., OperatorRecord]:
+    """Dependency factory verifying operator Bearer token has at least one of allowed_scopes."""
 
     def _dependency(
         request: Request,
@@ -312,10 +345,10 @@ def require_operator_scope(required_scope: str) -> Callable[..., OperatorRecord]
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Invalid or revoked operator token",
             )
-        if required_scope not in operator.scopes:
+        if not any(sc in operator.scopes for sc in allowed_scopes):
             raise HTTPException(
                 status_code=status.HTTP_403_FORBIDDEN,
-                detail=f"Missing required scope: {required_scope}",
+                detail=f"Missing required scope: {' or '.join(allowed_scopes)}",
             )
         return operator
 

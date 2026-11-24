@@ -1,10 +1,12 @@
 import { apiFetch, checkHealth, handleApiError, updateAuthUi } from "./js/api.js";
 import { els, state, TAB_META, TOKEN_STORAGE_KEY } from "./js/state.js";
 import { closeModal, hideBanner, iconHtml, openModal, showBanner } from "./js/ui.js";
+import { loadAgents } from "./js/views/agents.js";
 import { renderAiWorkflowMonitor, replayAiFlow, resetDiagramNodes, syncAiCaseSelector } from "./js/views/aiFlow.js";
 import { renderCaseDetail, renderCaseQueue } from "./js/views/cases.js";
 import { renderOverview } from "./js/views/overview.js";
-import { loadAlerts, loadEvents, switchTelemetrySubtab } from "./js/views/telemetry.js";
+import { bindRuleStudioEvents, loadRules } from "./js/views/rules.js";
+import { loadAlerts, loadEvents, switchTelemetrySubtab, syncAlertRuleOptions } from "./js/views/telemetry.js";
 
 const caseDetailActions = {
   onInvestigate: (caseId) => triggerInvestigation(caseId),
@@ -14,9 +16,18 @@ const caseDetailActions = {
     state.telemetrySubtab = "events";
     switchTab("telemetry");
     els.filterEventIp.value = ip;
+    if (els.filterEventKql) els.filterEventKql.value = "";
     loadEvents();
   },
 };
+
+function jumpToAgentLogs(agentId) {
+  state.telemetrySubtab = "events";
+  els.eventsFilterForm.reset();
+  if (els.filterEventAgent) els.filterEventAgent.value = agentId;
+  switchTab("telemetry");
+  switchTelemetrySubtab("events", jumpToCase);
+}
 
 async function jumpToCase(caseId) {
   switchTab("cases");
@@ -30,11 +41,13 @@ async function loadCases() {
   if (els.filterCaseLevel.value) params.set("level", els.filterCaseLevel.value);
   if (els.filterCaseIp.value.trim()) params.set("source_ip", els.filterCaseIp.value.trim());
 
-  const [filteredCases, allCases, allAlerts, recentEvents] = await Promise.all([
+  const [filteredCases, allCases, allAlerts, eventStats, rules, agents] = await Promise.all([
     apiFetch(`/api/v1/cases?${params.toString()}`),
     apiFetch("/api/v1/cases?limit=500"),
     apiFetch("/api/v1/alerts?limit=500"),
-    apiFetch("/api/v1/events?limit=100"),
+    apiFetch("/api/v1/events/stats"),
+    apiFetch("/api/v1/rules").catch(() => []),
+    apiFetch("/api/v1/agents").catch(() => []),
   ]);
 
   const query = els.filterCaseSearch.value.trim().toLowerCase();
@@ -50,9 +63,19 @@ async function loadCases() {
   state.allCases = allCases;
   state.allAlerts = allAlerts;
   state.cases = visibleCases;
+  state.eventStats = eventStats;
+  if (Array.isArray(rules) && rules.length) {
+    state.rules = rules;
+    els.navBadgeRules.textContent = String(rules.filter((r) => r.enabled).length);
+    syncAlertRuleOptions(rules);
+  }
+  if (Array.isArray(agents)) {
+    state.agents = agents;
+    els.navBadgeAgents.textContent = String(agents.filter((a) => a.status === "online").length);
+  }
   state.lastSyncAt = new Date().toISOString();
 
-  renderOverview(allCases, allAlerts, recentEvents.length, {
+  renderOverview(allCases, allAlerts, eventStats, {
     onOpenCase: jumpToCase,
     onOpenAiFlow: async (caseId) => {
       await selectCase(caseId);
@@ -144,6 +167,7 @@ function switchTab(tabName) {
     btn.setAttribute("aria-selected", String(isActive));
   });
   Object.entries(els.tabPanels).forEach(([key, panel]) => {
+    if (!panel) return;
     panel.classList.toggle("hidden", key !== tabName);
     panel.classList.toggle("active", key === tabName);
   });
@@ -158,8 +182,19 @@ async function refreshActiveTab() {
     if (state.activeTab === "overview" || state.activeTab === "cases" || state.activeTab === "ai-flow") {
       await loadCases();
     } else if (state.activeTab === "telemetry") {
+      if (!state.rules.length) {
+        const rules = await apiFetch("/api/v1/rules").catch(() => []);
+        if (Array.isArray(rules)) {
+          state.rules = rules;
+          syncAlertRuleOptions(rules);
+        }
+      }
       if (state.telemetrySubtab === "alerts") await loadAlerts(jumpToCase);
       else await loadEvents();
+    } else if (state.activeTab === "rules") {
+      await loadRules({ preserveSelection: true });
+    } else if (state.activeTab === "agents") {
+      await loadAgents(jumpToAgentLogs);
     }
   } catch (err) {
     handleApiError(err);
@@ -173,7 +208,7 @@ function setAutoRefresh(enabled) {
   }
   if (enabled) {
     state.autoRefreshTimer = setInterval(() => {
-      if (!state.isInvestigating) refreshActiveTab();
+      if (!state.isInvestigating && state.activeTab !== "rules") refreshActiveTab();
     }, 10_000);
   }
 }
@@ -272,6 +307,17 @@ function bindEvents() {
     els.eventsFilterForm.reset();
     loadEvents();
   });
+
+  if (els.kqlQuickChips) {
+    els.kqlQuickChips.querySelectorAll(".kql-chip-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        els.filterEventKql.value = btn.dataset.kql || "";
+        loadEvents();
+      });
+    });
+  }
+
+  bindRuleStudioEvents();
 }
 
 bindEvents();

@@ -11,6 +11,9 @@ from typing import Any, Dict, Optional
 from server.src.common.schemas import EventOutcome, LogType
 from server.src.parsers.base import BaseLogParser, ParserRegistry
 from server.src.parsers.common import parse_syslog_header, resolve_syslog_timestamp
+from server.src.parsers.firewall_parser import LinuxFirewallParser
+
+_EMBEDDED_FW_PARSER = LinuxFirewallParser()
 
 
 @ParserRegistry.register
@@ -38,6 +41,10 @@ class GenericSyslogParser(BaseLogParser):
         header = parse_syslog_header(line)
         if header is None:
             return None
+
+        fw_fields = _EMBEDDED_FW_PARSER._extract_firewall_fields(header.msg)
+        if fw_fields is not None:
+            return fw_fields
 
         fields: Dict[str, Any] = {
             "service": header.proc,
@@ -87,6 +94,12 @@ class GenericSyslogParser(BaseLogParser):
             default_timezone=meta.get("default_timezone", "Asia/Ho_Chi_Minh"),
             future_tolerance_seconds=int(meta.get("future_tolerance_seconds", 300)),
         )
+
+        fw_fields = _EMBEDDED_FW_PARSER._extract_firewall_fields(header.msg)
+        if fw_fields is not None:
+            fw_fields["@timestamp"] = event_ts
+            fw_fields["ts_clamped"] = ts_clamped
+            return fw_fields
 
         fields: Dict[str, Any] = {
             "@timestamp": event_ts,

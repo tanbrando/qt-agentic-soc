@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterator, List, Optional, Tuple
 import psycopg
 from psycopg.types.json import Jsonb
 
+from server.src.common.kql import compile_kql_to_sql
 from server.src.common.schemas import (
     AgentVerdict,
     Alert,
@@ -342,6 +343,8 @@ class PostgresLogRepository(ILogRepository):
         parse_status: Optional[ParseStatus] = None,
         since: Optional[datetime] = None,
         until: Optional[datetime] = None,
+        q: Optional[str] = None,
+        agent_id: Optional[str] = None,
         limit: int = 100,
         offset: int = 0,
     ) -> List[ECSEvent]:
@@ -362,12 +365,19 @@ class PostgresLogRepository(ILogRepository):
         if parse_status is not None:
             clauses.append("parse_status = %s")
             params.append(parse_status.value)
+        if agent_id is not None:
+            clauses.append("agent_id = %s")
+            params.append(agent_id)
         if since is not None:
             clauses.append("ts >= %s")
             params.append(since)
         if until is not None:
             clauses.append("ts <= %s")
             params.append(until)
+        if q and q.strip():
+            kql_sql, kql_params = compile_kql_to_sql(q)
+            clauses.append(kql_sql)
+            params.extend(kql_params)
 
         where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         sql = f"SELECT doc FROM events {where_sql} ORDER BY ts DESC, event_uid DESC LIMIT %s OFFSET %s"
@@ -376,6 +386,144 @@ class PostgresLogRepository(ILogRepository):
         with self._connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [ECSEvent.model_validate(row[0]) for row in rows]
+
+    def get_event_stats(
+        self,
+        since: Optional[datetime] = None,
+        bucket_minutes: int = 60,
+    ) -> Dict[str, Any]:
+        now = datetime.now(timezone.utc)
+        cutoff_24h = now - timedelta(hours=24)
+        bucket_sec = max(60, bucket_minutes * 60)
+
+        where_clause = "WHERE ts >= %s" if since is not None else ""
+        base_params: List[Any] = [since] if since is not None else []
+
+        with self._connect() as conn:
+            totals_row = conn.execute(
+                f"""
+                SELECT
+                  COUNT(*) AS total_events,
+                  COUNT(*) FILTER (WHERE ts >= %s) AS events_last_24h
+                FROM events
+                {where_clause}
+                """,
+                [cutoff_24h, *base_params],
+            ).fetchone()
+            total_events = int(totals_row[0]) if totals_row else 0
+            events_last_24h = int(totals_row[1]) if totals_row else 0
+
+            ps_rows = conn.execute(
+                f"SELECT parse_status, COUNT(*) FROM events {where_clause} GROUP BY parse_status",
+                base_params,
+            ).fetchall()
+            parse_status_counts = {str(r[0]): int(r[1]) for r in ps_rows if r[0]}
+
+            ds_rows = conn.execute(
+                f"""
+                SELECT dataset, COUNT(*) AS cnt
+                FROM events {where_clause}
+                GROUP BY dataset
+                ORDER BY cnt DESC
+                LIMIT 12
+                """,
+                base_params,
+            ).fetchall()
+            datasets = [{"label": str(r[0] or "unknown"), "count": int(r[1])} for r in ds_rows]
+
+            ip_where = (
+                "WHERE ts >= %s AND source_ip IS NOT NULL"
+                if since is not None
+                else "WHERE source_ip IS NOT NULL"
+            )
+            ip_rows = conn.execute(
+                f"""
+                SELECT host(source_ip) AS ip, COUNT(*) AS cnt
+                FROM events {ip_where}
+                GROUP BY host(source_ip)
+                ORDER BY cnt DESC
+                LIMIT 10
+                """,
+                base_params,
+            ).fetchall()
+            top_source_ips = [{"label": str(r[0]), "count": int(r[1])} for r in ip_rows]
+
+            act_rows = conn.execute(
+                f"""
+                SELECT action, COUNT(*) AS cnt
+                FROM events {where_clause}
+                GROUP BY action
+                ORDER BY cnt DESC
+                LIMIT 10
+                """,
+                base_params,
+            ).fetchall()
+            top_actions = [{"label": str(r[0] or "unknown"), "count": int(r[1])} for r in act_rows]
+
+            tl_rows = conn.execute(
+                f"""
+                SELECT
+                  to_timestamp(floor(extract(epoch FROM ts) / %s) * %s) AS bucket,
+                  COUNT(*) AS cnt,
+                  COUNT(*) FILTER (WHERE dataset ~ '^windows\\.') AS win_cnt,
+                  COUNT(*) FILTER (WHERE dataset ~ '^(nginx|apache)\\.') AS web_cnt,
+                  COUNT(*) FILTER (WHERE dataset = 'linux.firewall') AS net_cnt,
+                  COUNT(*) FILTER (
+                    WHERE dataset IS NULL
+                       OR (dataset !~ '^(windows|nginx|apache)\\.' AND dataset <> 'linux.firewall')
+                  ) AS linux_cnt
+                FROM events {where_clause}
+                GROUP BY bucket
+                ORDER BY bucket DESC
+                LIMIT 24
+                """,
+                [bucket_sec, bucket_sec, *base_params],
+            ).fetchall()
+            timeline = [
+                {
+                    "bucket": r[0].astimezone(timezone.utc).isoformat(),
+                    "count": int(r[1]),
+                    "windows": int(r[2]),
+                    "web": int(r[3]),
+                    "network": int(r[4]),
+                    "linux": int(r[5]),
+                }
+                for r in reversed(tl_rows)
+                if r[0] is not None
+            ]
+
+        return {
+            "total_events": total_events,
+            "events_last_24h": events_last_24h,
+            "parse_status_counts": parse_status_counts,
+            "datasets": datasets,
+            "top_source_ips": top_source_ips,
+            "top_actions": top_actions,
+            "timeline": timeline,
+        }
+
+    def get_agent_event_counts(self, since_1h: datetime) -> Dict[str, Dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                  agent_id,
+                  COUNT(*) AS total_events,
+                  COUNT(*) FILTER (WHERE ts >= %s) AS events_last_hour,
+                  ARRAY_REMOVE(ARRAY_AGG(DISTINCT dataset), NULL) AS datasets
+                FROM events
+                GROUP BY agent_id
+                """,
+                (since_1h,),
+            ).fetchall()
+        return {
+            str(r[0]): {
+                "total_events": int(r[1]),
+                "events_last_hour": int(r[2]),
+                "datasets": sorted(str(d) for d in (r[3] or [])),
+            }
+            for r in rows
+        }
 
 
 class PostgresAlertRepository(IAlertRepository):
@@ -966,6 +1114,18 @@ class PostgresAuthRepository(IAuthRepository):
         with psycopg.connect(self._db_url) as conn:
             yield conn
 
+    def _row_to_agent(self, row: Tuple[Any, ...]) -> AgentRecord:
+        return AgentRecord(
+            id=row[0],
+            api_key_hash=row[1],
+            hostname=row[2],
+            created_at=row[3],
+            revoked_at=row[4],
+            last_seen=row[5],
+            ip_addresses=list(row[6] or []) if len(row) > 6 else [],
+            agent_version=row[7] if len(row) > 7 else None,
+        )
+
     def create_agent(
         self,
         agent_id: str,
@@ -978,43 +1138,82 @@ class PostgresAuthRepository(IAuthRepository):
                     """
                     INSERT INTO agents (id, api_key_hash, hostname)
                     VALUES (%s, %s, %s)
-                    RETURNING id, api_key_hash, hostname, created_at, revoked_at, last_seen
+                    RETURNING id, api_key_hash, hostname, created_at, revoked_at, last_seen,
+                              ip_addresses, agent_version
                     """,
                     (agent_id, api_key_hash, hostname),
                 ).fetchone()
         assert row is not None
-        return AgentRecord(*row)
+        return self._row_to_agent(row)
 
     def get_agent_by_key_hash(self, api_key_hash: str) -> Optional[AgentRecord]:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT id, api_key_hash, hostname, created_at, revoked_at, last_seen
+                SELECT id, api_key_hash, hostname, created_at, revoked_at, last_seen,
+                       ip_addresses, agent_version
                 FROM agents
                 WHERE api_key_hash = %s AND revoked_at IS NULL
                 """,
                 (api_key_hash,),
             ).fetchone()
-        return AgentRecord(*row) if row is not None else None
+        return self._row_to_agent(row) if row is not None else None
 
     def get_agent(self, agent_id: str) -> Optional[AgentRecord]:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT id, api_key_hash, hostname, created_at, revoked_at, last_seen
+                SELECT id, api_key_hash, hostname, created_at, revoked_at, last_seen,
+                       ip_addresses, agent_version
                 FROM agents
                 WHERE id = %s
                 """,
                 (agent_id,),
             ).fetchone()
-        return AgentRecord(*row) if row is not None else None
+        return self._row_to_agent(row) if row is not None else None
 
-    def touch_agent_last_seen(self, agent_id: str, seen_at: datetime) -> None:
+    def list_agents(self) -> List[AgentRecord]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT id, api_key_hash, hostname, created_at, revoked_at, last_seen,
+                       ip_addresses, agent_version
+                FROM agents
+                ORDER BY last_seen DESC NULLS LAST, id ASC
+                """
+            ).fetchall()
+        return [self._row_to_agent(r) for r in rows]
+
+    def touch_agent_last_seen(
+        self,
+        agent_id: str,
+        seen_at: datetime,
+        hostname: Optional[str] = None,
+        ip_addresses: Optional[List[str]] = None,
+        agent_version: Optional[str] = None,
+    ) -> None:
+        clean_ips = [str(ip) for ip in (ip_addresses or []) if ip]
         with self._connect() as conn:
             with conn.transaction():
                 conn.execute(
-                    "UPDATE agents SET last_seen = %s WHERE id = %s",
-                    (seen_at, agent_id),
+                    """
+                    UPDATE agents
+                    SET last_seen = %s,
+                        hostname = COALESCE(%s, hostname),
+                        ip_addresses = CASE WHEN %s::text[] IS NOT NULL AND cardinality(%s::text[]) > 0
+                                            THEN %s::text[] ELSE ip_addresses END,
+                        agent_version = COALESCE(%s, agent_version)
+                    WHERE id = %s
+                    """,
+                    (
+                        seen_at,
+                        hostname,
+                        clean_ips if clean_ips else None,
+                        clean_ips if clean_ips else None,
+                        clean_ips if clean_ips else None,
+                        agent_version,
+                        agent_id,
+                    ),
                 )
 
     def revoke_agent(self, agent_id: str) -> bool:

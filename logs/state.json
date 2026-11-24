@@ -36,6 +36,42 @@
       "head_len": 64,
       "head_hash": "c52ffb786375b2b276a940cec08d2b98e5dc8e29",
       "pending_rotated": []
+    },
+    "winevt://Security": {
+      "device": 0,
+      "inode": 1022211991,
+      "stream_id": "winevt-v1",
+      "offset": 5407672,
+      "head_len": 0,
+      "head_hash": null,
+      "pending_rotated": []
+    },
+    "winevt://System": {
+      "device": 0,
+      "inode": 3470857405,
+      "stream_id": "winevt-v1",
+      "offset": 640862,
+      "head_len": 0,
+      "head_hash": null,
+      "pending_rotated": []
+    },
+    "winevt://Microsoft-Windows-PowerShell/Operational": {
+      "device": 0,
+      "inode": 1221418164,
+      "stream_id": "winevt-v1",
+      "offset": 159104,
+      "head_len": 0,
+      "head_hash": null,
+      "pending_rotated": []
+    },
+    "logs/winevent.log": {
+      "device": 15318690047053222034,
+      "inode": 3377699720798609,
+      "stream_id": "49424c48",
+      "offset": 3222,
+      "head_len": 64,
+      "head_hash": "8e958cfc56053157ec58e9a89652b576f39f82de",
+      "pending_rotated": []
     }
   }
 }

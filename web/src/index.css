@@ -1,0 +1,146 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", "Inter", system-ui, -apple-system, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    margin: 0;
+    font-family: var(--font-sans);
+    color: #0f172a;
+    background:
+      radial-gradient(1100px circle at 82% -8%, rgba(132, 240, 229, 0.42) 0%, rgba(224, 247, 244, 0.28) 34%, transparent 62%),
+      radial-gradient(900px circle at 10% 100%, rgba(186, 238, 232, 0.25) 0%, transparent 55%),
+      linear-gradient(180deg, #f3faf9 0%, #f6f9fb 52%, #f1f6f8 100%);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .font-mono {
+    font-family: var(--font-mono);
+  }
+}
+
+/* Vireon Surface Cards */
+.v-card {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(12px);
+  border: 1px solid rgba(226, 232, 240, 0.85);
+  border-radius: 22px;
+  box-shadow:
+    0 10px 30px -12px rgba(15, 23, 42, 0.06),
+    0 1px 2px rgba(15, 23, 42, 0.03);
+}
+
+.v-card-dark {
+  background: radial-gradient(circle at 60% 35%, #16303d 0%, #0d1a22 58%, #081016 100%);
+  border: 1px solid rgba(56, 239, 223, 0.14);
+  border-radius: 22px;
+  box-shadow: 0 18px 40px -14px rgba(8, 16, 22, 0.45);
+}
+
+.v-pill-active {
+  background: linear-gradient(135deg, #7cf0e4 0%, #58ded3 100%);
+  color: #0b1720;
+  box-shadow: 0 6px 18px -6px rgba(45, 212, 191, 0.65);
+}
+
+/* Markdown report body inside Incident Cases */
+.md-report h1,
+.md-report h2,
+.md-report h3 {
+  font-weight: 700;
+  color: #0f172a;
+  margin-top: 1rem;
+  margin-bottom: 0.45rem;
+}
+.md-report h2 {
+  font-size: 1rem;
+}
+.md-report h3 {
+  font-size: 0.92rem;
+}
+.md-report p {
+  font-size: 0.88rem;
+  line-height: 1.6;
+  color: #334155;
+  margin-bottom: 0.6rem;
+}
+.md-report ul,
+.md-report ol {
+  padding-left: 1.25rem;
+  margin-bottom: 0.65rem;
+  font-size: 0.87rem;
+  color: #334155;
+}
+.md-report li {
+  margin-bottom: 0.25rem;
+}
+.md-report code {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  background: #f1f5f9;
+  color: #0f766e;
+  padding: 0.1rem 0.35rem;
+  border-radius: 6px;
+}
+.md-report pre {
+  background: #0d161e;
+  color: #e2e8f0;
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+  overflow-x: auto;
+  font-size: 0.8rem;
+  margin: 0.6rem 0;
+}
+.md-report pre code {
+  background: transparent;
+  color: inherit;
+  padding: 0;
+}
+
+/* Custom sleek scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.4);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.6);
+}
+
+@keyframes pulseRing {
+  0% {
+    transform: scale(0.85);
+    opacity: 0.9;
+  }
+  70% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1.65);
+    opacity: 0;
+  }
+}
+
+.globe-pulse {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: pulseRing 2.6s cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}

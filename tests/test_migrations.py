@@ -34,6 +34,7 @@ def test_list_migration_files_ordered():
         "001_agents_and_operators.sql",
         "002_events_raw_and_events.sql",
         "003_cases_and_alerts.sql",
+        "004_search_indexes_and_agent_meta.sql",
     ]
 
 
@@ -74,6 +75,9 @@ def test_migrations_apply_idempotently():
             "events_srcip_ts",
             "events_user_ts",
             "events_bad_parse",
+            "events_doc_gin",
+            "events_dataset_ts",
+            "events_agent_ts",
             "cases_one_open_per_key",
             "alerts_case",
         }.issubset(indexes)
@@ -88,6 +92,7 @@ def test_migrations_apply_idempotently():
             "001_agents_and_operators.sql",
             "002_events_raw_and_events.sql",
             "003_cases_and_alerts.sql",
+            "004_search_indexes_and_agent_meta.sql",
         ]
 
 

@@ -222,6 +222,12 @@ class InMemorySlidingWindowStore(ISlidingWindowStore):
         self._buckets.pop(bucket_key, None)
         self._max_ts.pop(bucket_key, None)
 
+    def clear(self) -> None:
+        """Clears all sliding window buckets and cooldown state (used on rule hot-reload)."""
+        self._buckets.clear()
+        self._max_ts.clear()
+        self._cooldowns.clear()
+
     def key_count(self) -> int:
         return len(self._buckets)
 

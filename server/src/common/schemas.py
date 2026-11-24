@@ -52,6 +52,9 @@ class LogType(str, Enum):
     AUTH = "auth"
     SYSLOG = "syslog"
     APACHE = "apache"
+    NGINX = "nginx"
+    FIREWALL = "firewall"
+    WINEVENT = "winevent"
     AUDIT = "audit"
     KERNEL = "kernel"
     PACKAGE = "package"
@@ -307,6 +310,33 @@ class EcsUserAgentInfo(BaseModel):
     original: Optional[str] = None
 
 
+class EcsNetworkInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    transport: Optional[str] = None
+    protocol: Optional[str] = None
+    direction: Optional[str] = None
+
+
+class EcsFileInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    path: Optional[str] = None
+    name: Optional[str] = None
+    hash: Optional[str] = None
+
+
+class EcsWinlogInfo(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    channel: Optional[str] = None
+    provider_name: Optional[str] = None
+    event_id: Optional[int] = None
+    record_id: Optional[int] = None
+    computer_name: Optional[str] = None
+    logon_type: Optional[str] = None
+
+
 class EcsRelatedInfo(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -339,6 +369,10 @@ class ECSEvent(BaseModel):
     agent: EcsAgentInfo
     log: Optional[EcsLogInfo] = None
     source: Optional[EcsEndpointInfo] = None
+    destination: Optional[EcsEndpointInfo] = None
+    network: Optional[EcsNetworkInfo] = None
+    file: Optional[EcsFileInfo] = None
+    winlog: Optional[EcsWinlogInfo] = None
     user: Optional[EcsUserInfo] = None
     process: Optional[EcsProcessInfo] = None
     http: Optional[EcsHttpInfo] = None
@@ -459,3 +493,93 @@ class Case(BaseModel):
 class CaseStatusUpdate(BaseModel):
     """Payload to update case lifecycle status."""
     status: CaseStatus
+
+
+# ============================================================================
+# Detection Rule Studio, Telemetry Stats & Fleet Health Contracts
+# ============================================================================
+
+class RuleSummary(BaseModel):
+    """Serialized detection rule definition exposed by /api/v1/rules."""
+    model_config = ConfigDict(extra="ignore")
+
+    id: str
+    title: str
+    level: AlertLevel
+    type: str
+    enabled: bool = True
+    is_builtin: bool = False
+    file_name: str
+    tags: List[str] = Field(default_factory=list)
+    description: Optional[str] = None
+    author: Optional[str] = None
+    cooldown: Optional[str] = None
+    timespan: Optional[str] = None
+    raw_yaml: str
+    spec: Dict[str, Any] = Field(default_factory=dict)
+
+
+class RuleUpsertRequest(BaseModel):
+    """Request payload for creating or updating a YAML detection rule."""
+    raw_yaml: str = Field(..., min_length=1)
+
+
+class RuleToggleRequest(BaseModel):
+    """Request payload for enabling or disabling a detection rule."""
+    enabled: bool
+
+
+class RuleTestRequest(BaseModel):
+    """Sandbox test payload evaluating a draft YAML rule against raw lines or recent DB events."""
+    raw_yaml: str = Field(..., min_length=1)
+    log_type: Optional[LogType] = None
+    raw_lines: List[str] = Field(default_factory=list)
+    test_against_db: bool = False
+    dataset: Optional[str] = None
+    limit: int = Field(default=500, ge=1, le=2000)
+    timezone: str = "Asia/Ho_Chi_Minh"
+
+
+class RuleTestResponse(BaseModel):
+    """Result of evaluating a draft rule in an isolated sandbox."""
+    valid: bool = True
+    rule_id: str
+    rule_type: str
+    total_events_tested: int
+    parsed_ok: int
+    unparsed: int
+    parse_errors: int
+    matched_event_count: int
+    alerts: List[Alert] = Field(default_factory=list)
+    sample_events: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class EventStatsResponse(BaseModel):
+    """Database-aggregated telemetry metrics for Overview & Discover."""
+    total_events: int
+    events_last_24h: int
+    parse_status_counts: Dict[str, int] = Field(default_factory=dict)
+    datasets: List[Dict[str, Any]] = Field(default_factory=list)
+    top_source_ips: List[Dict[str, Any]] = Field(default_factory=list)
+    top_actions: List[Dict[str, Any]] = Field(default_factory=list)
+    timeline: List[Dict[str, Any]] = Field(default_factory=list)
+
+
+class AgentHealthSummary(BaseModel):
+    """Endpoint collector health and ingestion summary exposed by /api/v1/agents."""
+    id: str
+    hostname: Optional[str] = None
+    ip_addresses: List[str] = Field(default_factory=list)
+    agent_version: Optional[str] = None
+    status: str  # online | silent | never_seen | revoked
+    created_at: Optional[datetime] = None
+    last_seen: Optional[datetime] = None
+    revoked_at: Optional[datetime] = None
+    total_events: int = 0
+    events_last_hour: int = 0
+    datasets: List[str] = Field(default_factory=list)
+
+    @field_validator("created_at", "last_seen", "revoked_at", mode="after")
+    @classmethod
+    def _normalize_agent_dates(cls, v: Optional[datetime]) -> Optional[datetime]:
+        return _ensure_utc(v)

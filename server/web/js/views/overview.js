@@ -3,7 +3,7 @@ import { renderDonutChart, renderHorizontalBars, renderTimelineChart } from "../
 import { els, state } from "../state.js";
 import { formatShortTime, severityBadge, statusBadge, verdictBadge } from "../ui.js";
 
-export function renderOverview(allCases, allAlerts, recentEventsCount, { onOpenCase, onOpenAiFlow }) {
+export function renderOverview(allCases, allAlerts, eventStats, { onOpenCase, onOpenAiFlow }) {
   const total = allCases.length;
   const openCount = allCases.filter((c) => c.status === "open").length;
   const closedCount = total - openCount;
@@ -18,6 +18,9 @@ export function renderOverview(allCases, allAlerts, recentEventsCount, { onOpenC
   const suspCount = investigated.length - tpCount - fpCount;
   const pendingCount = total - investigated.length;
 
+  const totalDbEvents = eventStats?.total_events ?? 0;
+  const last24hEvents = eventStats?.events_last_24h ?? 0;
+
   els.navBadgeCases.textContent = String(openCount);
   els.kpiTotalCases.textContent = String(total);
   els.kpiOpenCases.textContent = `${openCount} open / ${closedCount} closed`;
@@ -26,7 +29,7 @@ export function renderOverview(allCases, allAlerts, recentEventsCount, { onOpenC
   els.kpiAiCases.textContent = String(investigated.length);
   els.kpiTpCount.textContent = `${tpCount} True Positive`;
   els.kpiTotalAlerts.textContent = String(allAlerts.length);
-  els.kpiTotalEventsSub.textContent = `${recentEventsCount} ECS events gần nhất`;
+  els.kpiTotalEventsSub.textContent = `${totalDbEvents.toLocaleString()} ECS events (${last24hEvents.toLocaleString()} trong 24h)`;
   els.sidebarLastSync.textContent = `Sync: ${state.lastSyncAt ? formatShortTime(state.lastSyncAt) : "--"}`;
 
   renderDonutChart(
@@ -77,6 +80,13 @@ export function renderOverview(allCases, allAlerts, recentEventsCount, { onOpenC
     .sort((a, b) => b.count - a.count)
     .slice(0, 6);
   renderHorizontalBars(els.chartTopIps, topIps, () => "var(--purple)");
+
+  if (els.chartTopDatasets) {
+    const datasets = (eventStats?.datasets || []).slice(0, 6);
+    renderHorizontalBars(els.chartTopDatasets, datasets, (_, idx) =>
+      idx === 0 ? "var(--success)" : "var(--accent)"
+    );
+  }
 
   const priority = [...allCases]
     .sort((a, b) => {

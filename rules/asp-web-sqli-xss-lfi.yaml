@@ -1,0 +1,16 @@
+id: asp-web-sqli-xss-lfi
+title: Tấn công Web SQLi / XSS / Path Traversal (Apache & Nginx)
+level: high
+enabled: true
+description: Phát hiện mẫu payload SQL Injection, Cross-Site Scripting hoặc LFI/Path Traversal trong đường dẫn URL trên Apache hoặc Nginx.
+author: ASP SIEM Team
+tags:
+  - attack.t1190
+  - web.attack
+selection:
+  event.dataset|in:
+    - apache.access
+    - nginx.access
+  url.original|ire: "(union\\s+.*select|<script|%3cscript|\\.\\./\\.\\./|/etc/passwd|sleep\\(\\d+\\)|or\\s+1=1)"
+detection:
+  type: match

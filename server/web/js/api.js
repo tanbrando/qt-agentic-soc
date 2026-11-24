@@ -23,6 +23,7 @@ export async function apiFetch(path, options = {}) {
     err.status = resp.status;
     throw err;
   }
+  if (resp.status === 204) return null;
   return resp.json();
 }
 
